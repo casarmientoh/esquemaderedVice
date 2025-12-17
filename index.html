@@ -1,0 +1,276 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Esquema de Red Vicedefensoría (Distancia y Tamaño definidos)</title>
+  <style>
+    body { margin:0; font-family: Arial, sans-serif; }
+    #wrap { display:grid; grid-template-columns: 340px 1fr; height:100vh; }
+    #panel { padding:16px; border-right:1px solid #ddd; overflow:auto; }
+    #viz { width:100%; height:100%; background:#fff; }
+    .hint { color:#666; font-size:12px; line-height:1.4; }
+    .row { margin-top:10px; }
+    label { font-size:12px; color:#222; display:block; margin-bottom:6px; }
+    input[type="range"] { width: 100%; }
+    .pill { display:inline-block; padding:6px 10px; border-radius:999px; background:#f2f2f2; margin:4px 4px 0 0; cursor:pointer; font-size:12px; }
+    .pill.active { background:#111; color:#fff; }
+    .legend { margin-top:14px; padding:10px 12px; border:1px solid #ddd; border-radius:12px; background:#fff; font-size:12px; }
+    .tooltip{
+      position:fixed; pointer-events:none; background:rgba(255,255,255,0.96);
+      border:1px solid #ccc; border-radius:10px; padding:10px 12px;
+      font-size:12px; box-shadow:0 4px 18px rgba(0,0,0,0.12);
+      display:none; max-width:260px;
+    }
+    svg text { user-select:none; }
+  </style>
+</head>
+<body>
+<div id="wrap">
+  <div id="panel">
+    <h2 style="margin:0 0 8px 0;">Esquema de Red<br/>Vicedefensoría</h2>
+    <div class="hint">
+      - Zoom con rueda/trackpad.<br/>
+      - Arrastra nodos para acomodar (mantienen su distancia por anillos).<br/>
+      - Hover para ver (Tamaño/Distancia).<br/>
+    </div>
+
+    <div class="row">
+      <label>Separación entre anillos (distancia)</label>
+      <input id="ring" type="range" min="45" max="120" value="75" />
+      <div class="hint">Mayor = anillos más separados.</div>
+    </div>
+
+    <div class="row">
+      <label>Rigidez de anillos</label>
+      <input id="rigid" type="range" min="0.05" max="1" step="0.05" value="0.35" />
+      <div class="hint">Mayor = respeta más estrictamente la distancia.</div>
+    </div>
+
+    <div class="row">
+      <label>Filtro por distancia</label>
+      <div id="filters"></div>
+    </div>
+
+    <div class="legend">
+      <b>LEYENDA</b><br/><br/>
+      <b>TAMAÑO DEL CÍRCULO:</b><br/>
+      Volumen del trabajo asociado con la Vicedefensoría<br/><br/>
+      <b>DISTANCIA:</b><br/>
+      Calidad del relacionamiento
+    </div>
+  </div>
+
+  <div id="viz"></div>
+</div>
+
+<div class="tooltip" id="tt"></div>
+
+<script src="https://cdn.jsdelivr.net/npm/d3@7"></script>
+<script>
+  // ===== Datos =====
+  const center = { id:"Vicedefensoría", label:"Vicedefensoría", size:14, dist:0 };
+
+  const raw = [
+    ["OAI",6,5],
+    ["COMUNICACIONES",8,6],
+    ["OFICINA JURIDICA",2,10],
+    ["PLANEACION",8,10],
+    ["CONTROL INTERNO",2,9],
+    ["CONTROL INTERNO",4,7],
+    ["DNPyD",10,9],
+    ["DNATQ",10,2],
+    ["DNRAJ",10,1],
+    ["DNDP",10,9],
+    ["ASUNTOS CONSTITUCIONALES",6,4],
+    ["SAT",6,6],
+    ["POLÍTICA CRIMINAL",4,4],
+    ["MOVILIDAD HUMANA",4,5],
+    ["SALUD",6,1],
+    ["DESC",8,4],
+    ["COLECTIVOS Y DEL AMBIENTE",6,7],
+    ["GRUPOS ETNICOS",6,5],
+    ["VÍCTIMAS",8,4],
+    ["ASUNTOS AGRARIOS",6,4],
+    ["MUJERES Y GÉNERO",10,4],
+    ["INFANCIA Y LA VEJEZ",6,8],
+    ["CONFLICTIVIDAD SOCIAL",4,6],
+    ["AMBIENTES DIGITALES",2,3],
+    ["BUEN FUTURO",6,4],
+    ["REGIONES",8,6],
+    ["JUSTICIA TRANSICIONAL",8,2],
+    ["GESTIÓN DEL RIESGO",4,8],
+    ["SECRETARÍA GENERAL",10,6],
+  ];
+
+  // IDs únicos (para los dos "CONTROL INTERNO")
+  const seen = new Map();
+  const nodes = [center].concat(raw.map(([label,size,dist]) => {
+    const k = label.trim();
+    const n = (seen.get(k) || 0) + 1;
+    seen.set(k, n);
+    return { id: (n===1 ? k : `${k}__${n}`), label: k, size, dist };
+  }));
+
+  const links = nodes.filter(n => n.id !== center.id).map(n => ({ source: center.id, target: n.id }));
+
+  function colorForDist(dist){
+    if (dist <= 2) return "#1b9e77";
+    if (dist <= 4) return "#66a61e";
+    if (dist <= 6) return "#7570b3";
+    if (dist <= 8) return "#e6ab02";
+    return "#d95f02";
+  }
+
+  function rForSize(s){ return 10 + s * 3.0; }
+
+  // ===== SVG size correcto =====
+  const viz = document.getElementById("viz");
+  const rect = viz.getBoundingClientRect();
+  const width = rect.width;
+  const height = rect.height;
+
+  const svg = d3.select("#viz").append("svg")
+    .attr("width", width)
+    .attr("height", height);
+
+  const g = svg.append("g");
+
+  svg.call(d3.zoom().scaleExtent([0.4, 3]).on("zoom", (ev) => {
+    g.attr("transform", ev.transform);
+  }));
+
+  // Tooltip
+  const tt = d3.select("#tt");
+  function showTT(ev, d){
+    tt.style("display","block")
+      .style("left", (ev.clientX + 12) + "px")
+      .style("top", (ev.clientY + 12) + "px")
+      .html(`<b>${d.label}</b><br/><div style="margin-top:6px;">
+        <b>Tamaño:</b> ${d.size}<br/><b>Distancia:</b> ${d.dist}</div>`);
+  }
+  function moveTT(ev){
+    tt.style("left", (ev.clientX + 12) + "px")
+      .style("top", (ev.clientY + 12) + "px");
+  }
+  function hideTT(){ tt.style("display","none"); }
+
+  // Controles
+  const ringInput = document.getElementById("ring");
+  const rigidInput = document.getElementById("rigid");
+  let ringStep = +ringInput.value;
+  let radialStrength = +rigidInput.value;
+
+  const radial = d3.forceRadial(d => (d.dist===0 ? 0 : d.dist * ringStep), width/2, height/2)
+    .strength(radialStrength);
+
+  // Simulación
+  const simulation = d3.forceSimulation(nodes)
+    .force("link", d3.forceLink(links).id(d => d.id).distance(140).strength(0.25))
+    .force("charge", d3.forceManyBody().strength(-900))
+    .force("center", d3.forceCenter(width/2, height/2))
+    .force("radial", radial)
+    .force("collide", d3.forceCollide().radius(d => rForSize(d.size) + 8).iterations(3));
+
+  // Dibujo
+  const link = g.append("g")
+    .attr("stroke", "#999")
+    .attr("stroke-opacity", 0.35)
+    .selectAll("line")
+    .data(links)
+    .join("line")
+    .attr("stroke-width", 1.2);
+
+  const node = g.append("g")
+    .selectAll("g")
+    .data(nodes)
+    .join("g")
+    .call(d3.drag()
+      .on("start", (ev, d) => {
+        if (!ev.active) simulation.alphaTarget(0.3).restart();
+        d.fx = d.x; d.fy = d.y;
+      })
+      .on("drag", (ev, d) => { d.fx = ev.x; d.fy = ev.y; })
+      .on("end", (ev, d) => {
+        if (!ev.active) simulation.alphaTarget(0);
+        d.fx = null; d.fy = null;
+      })
+    );
+
+  node.append("circle")
+    .attr("r", d => rForSize(d.size))
+    .attr("fill", d => d.dist===0 ? "#8ecae6" : colorForDist(d.dist))
+    .attr("stroke", "#fff")
+    .attr("stroke-width", 2);
+
+  node.append("text")
+    .attr("text-anchor", "middle")
+    .attr("dy", "0.35em")
+    .style("font-size", d => d.dist===0 ? "16px" : "12px")
+    .style("font-weight", d => d.dist===0 ? 700 : 600)
+    .style("fill", d => d.dist===0 ? "#023047" : "#111")
+    .text(d => d.label);
+
+  node.on("mouseenter", (ev,d) => showTT(ev,d))
+      .on("mousemove", (ev) => moveTT(ev))
+      .on("mouseleave", hideTT);
+
+  simulation.on("tick", () => {
+    link
+      .attr("x1", d => d.source.x)
+      .attr("y1", d => d.source.y)
+      .attr("x2", d => d.target.x)
+      .attr("y2", d => d.target.y);
+
+    node.attr("transform", d => `translate(${d.x},${d.y})`);
+  });
+
+  // Filtros
+  const distances = Array.from(new Set(nodes.map(d => d.dist))).sort((a,b)=>a-b);
+  const filtersEl = d3.select("#filters");
+  let activeDist = null;
+
+  function renderFilters(){
+    filtersEl.html("");
+    filtersEl.append("span")
+      .attr("class", "pill" + (activeDist===null ? " active":""))
+      .text("Todas")
+      .on("click", () => { activeDist=null; applyFilter(); renderFilters(); });
+
+    distances.filter(d => d!==0).forEach(d => {
+      filtersEl.append("span")
+        .attr("class", "pill" + (activeDist===d ? " active":""))
+        .text("Distancia " + d)
+        .on("click", () => { activeDist=d; applyFilter(); renderFilters(); });
+    });
+  }
+
+  function applyFilter(){
+    node.style("display", d => {
+      if (d.dist===0) return "";
+      if (activeDist===null) return "";
+      return d.dist===activeDist ? "" : "none";
+    });
+    link.style("display", d => {
+      if (activeDist===null) return "";
+      return (d.target.dist===activeDist) ? "" : "none";
+    });
+    simulation.alpha(0.6).restart();
+  }
+  renderFilters();
+
+  // Controles live
+  ringInput.addEventListener("input", () => {
+    ringStep = +ringInput.value;
+    radial.radius(d => (d.dist===0 ? 0 : d.dist * ringStep));
+    simulation.alpha(0.7).restart();
+  });
+
+  rigidInput.addEventListener("input", () => {
+    radialStrength = +rigidInput.value;
+    radial.strength(radialStrength);
+    simulation.alpha(0.7).restart();
+  });
+</script>
+</body>
+</html>
